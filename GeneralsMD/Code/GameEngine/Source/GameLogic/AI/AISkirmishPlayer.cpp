@@ -63,20 +63,21 @@
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
-// TRAINING BOT BOOST V2 (VC6 Compatible) /////////////////////////////////////////////////////////
+// TRAINING BOT BOOST V3 (VC6 Compatible - Deathball Cooldown) ///////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 static Bool s_botConfigLoaded = false;
-static Int  s_botStartBonus = 25;
-static Int  s_botMaxBonus = 65;
-static Int  s_botWarmupSeconds = 45;
-static Int  s_botRampSeconds = 360;
+static Int  s_botStartBonus = 35;
+static Int  s_botMaxBonus = 85;
+static Int  s_botWarmupSeconds = 30;
+static Int  s_botRampSeconds = 300;
 static Int  s_botOnlyBrutal = 1;
-static Int  s_botAttackStartSeconds = 110;
-static Int  s_botAttackMinUnits = 8;
+static Int  s_botAttackStartSeconds = 90;
+static Int  s_botAttackMinUnits = 12;
 static Int  s_botAttackCheckSeconds = 10;
+static Int  s_botAttackCooldownSeconds = 30;
 static Int  s_botWaveGrowSeconds = 45;
-static Int  s_botMaxWaveUnits = 18;
-static Int  s_botJudgeSeconds = 75;
+static Int  s_botMaxWaveUnits = 24;
+static Int  s_botJudgeSeconds = 90;
 
 static void botLog( const char *text )
 {
@@ -115,7 +116,7 @@ static void loadBrain()
 
 	FILE *f = fopen("AIBoostBrain.txt", "r");
 	if (f == nullptr) {
-		botLog("brain file not found - starting fresh (V2)");
+		botLog("brain file not found - starting fresh (V3)");
 		return;
 	}
 	char line[64];
@@ -132,7 +133,7 @@ static void loadBrain()
 	clampBrain();
 
 	char buf[100];
-	sprintf(buf, "brain loaded (V2): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
+	sprintf(buf, "brain loaded (V3): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
 	botLog(buf);
 }
 
@@ -155,7 +156,7 @@ static void loadBotConfig()
 
 	FILE *f = fopen("AIBoost.txt", "r");
 	if (f == nullptr) {
-		botLog("AIBoost.txt NOT found - using V2 defaults");
+		botLog("AIBoost.txt NOT found - using V3 defaults");
 		return;
 	}
 	char line[128];
@@ -168,34 +169,36 @@ static void loadBotConfig()
 		if (sscanf(line, " %63[^= ] = %d", key, &value) != 2) {
 			continue;
 		}
-		if (strcmp(key, "StartBonus") == 0)				s_botStartBonus = value;
-		else if (strcmp(key, "MaxBonus") == 0)			s_botMaxBonus = value;
-		else if (strcmp(key, "WarmupSeconds") == 0)		s_botWarmupSeconds = value;
-		else if (strcmp(key, "RampSeconds") == 0)		s_botRampSeconds = value;
-		else if (strcmp(key, "OnlyBrutal") == 0)		s_botOnlyBrutal = value;
+		if (strcmp(key, "StartBonus") == 0)					s_botStartBonus = value;
+		else if (strcmp(key, "MaxBonus") == 0)				s_botMaxBonus = value;
+		else if (strcmp(key, "WarmupSeconds") == 0)			s_botWarmupSeconds = value;
+		else if (strcmp(key, "RampSeconds") == 0)			s_botRampSeconds = value;
+		else if (strcmp(key, "OnlyBrutal") == 0)			s_botOnlyBrutal = value;
 		else if (strcmp(key, "AttackStartSeconds") == 0)	s_botAttackStartSeconds = value;
 		else if (strcmp(key, "AttackMinUnits") == 0)		s_botAttackMinUnits = value;
 		else if (strcmp(key, "AttackCheckSeconds") == 0)	s_botAttackCheckSeconds = value;
+		else if (strcmp(key, "AttackCooldownSeconds") == 0)	s_botAttackCooldownSeconds = value;
 		else if (strcmp(key, "WaveGrowSeconds") == 0)		s_botWaveGrowSeconds = value;
 		else if (strcmp(key, "MaxWaveUnits") == 0)			s_botMaxWaveUnits = value;
 		else if (strcmp(key, "JudgeSeconds") == 0)			s_botJudgeSeconds = value;
 	}
 	fclose(f);
 
-	if (s_botStartBonus < 0)	s_botStartBonus = 0;
-	if (s_botStartBonus > 500)	s_botStartBonus = 500;
-	if (s_botMaxBonus < 0)		s_botMaxBonus = 0;
-	if (s_botMaxBonus > 500)	s_botMaxBonus = 500;
-	if (s_botWarmupSeconds < 0)	s_botWarmupSeconds = 0;
-	if (s_botRampSeconds < 0)	s_botRampSeconds = 0;
+	if (s_botStartBonus < 0)			s_botStartBonus = 0;
+	if (s_botStartBonus > 500)			s_botStartBonus = 500;
+	if (s_botMaxBonus < 0)				s_botMaxBonus = 0;
+	if (s_botMaxBonus > 500)			s_botMaxBonus = 500;
+	if (s_botWarmupSeconds < 0)			s_botWarmupSeconds = 0;
+	if (s_botRampSeconds < 0)			s_botRampSeconds = 0;
 	if (s_botAttackStartSeconds < 0)	s_botAttackStartSeconds = 0;
 	if (s_botAttackMinUnits < 1)		s_botAttackMinUnits = 1;
 	if (s_botAttackCheckSeconds < 2)	s_botAttackCheckSeconds = 2;
+	if (s_botAttackCooldownSeconds < 5)	s_botAttackCooldownSeconds = 5;
 	if (s_botWaveGrowSeconds < 0)		s_botWaveGrowSeconds = 0;
 	if (s_botJudgeSeconds < 20)			s_botJudgeSeconds = 20;
 	if (s_botMaxWaveUnits < s_botAttackMinUnits)	s_botMaxWaveUnits = s_botAttackMinUnits;
 
-	botLog("AIBoost.txt loaded (V2 engine active)");
+	botLog("AIBoost.txt loaded (V3 engine active)");
 }
 
 static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
@@ -375,7 +378,7 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	}
 	wavePowerNeeded += s_brainWaveBonus;
 	if (wavePowerNeeded < 4)  wavePowerNeeded = 4;
-	if (wavePowerNeeded > 24) wavePowerNeeded = 24;
+	if (wavePowerNeeded > 28) wavePowerNeeded = 28;
 
 	// Pass 0: count units and weighted combat power at home
 	Int rawUnitsAtHome = 0;
@@ -417,7 +420,16 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 
 	Int currentPower = weightedPowerTimes2 / 2;
 	Int idleDuration = seconds - s_lastAttackSeconds[idx];
+	Bool inCooldown = (idleDuration < s_botAttackCooldownSeconds);
 	Bool isStalled = (idleDuration >= 90 && rawUnitsAtHome >= 6);
+
+	if (inCooldown && !isStalled) {
+		char buf[220];
+		sprintf(buf, "t=%ds  units=%d (power=%d/%d)  bonus=%d  cooldown=%ds/%ds  sent=0",
+			seconds, rawUnitsAtHome, currentPower, wavePowerNeeded, s_brainWaveBonus, idleDuration, s_botAttackCooldownSeconds);
+		botLog(buf);
+		return;
+	}
 
 	if (currentPower < wavePowerNeeded && !isStalled) {
 		char buf[220];
