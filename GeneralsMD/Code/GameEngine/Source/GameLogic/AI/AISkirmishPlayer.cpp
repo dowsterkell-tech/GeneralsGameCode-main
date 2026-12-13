@@ -63,21 +63,21 @@
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
-// TRAINING BOT BOOST V3.1 (VC6 Compatible - Non-Negative Brain & Faster Stall Break) ////////////
+// TRAINING BOT BOOST V3.2 (VC6 Compatible - Early Pressure & 35s Stall Break) ///////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 static Bool s_botConfigLoaded = false;
-static Int  s_botStartBonus = 50;
-static Int  s_botMaxBonus = 120;
-static Int  s_botWarmupSeconds = 20;
-static Int  s_botRampSeconds = 240;
+static Int  s_botStartBonus = 80;
+static Int  s_botMaxBonus = 160;
+static Int  s_botWarmupSeconds = 10;
+static Int  s_botRampSeconds = 180;
 static Int  s_botOnlyBrutal = 1;
-static Int  s_botAttackStartSeconds = 75;
-static Int  s_botAttackMinUnits = 12;
-static Int  s_botAttackCheckSeconds = 10;
-static Int  s_botAttackCooldownSeconds = 25;
-static Int  s_botWaveGrowSeconds = 40;
-static Int  s_botMaxWaveUnits = 24;
-static Int  s_botJudgeSeconds = 90;
+static Int  s_botAttackStartSeconds = 45;
+static Int  s_botAttackMinUnits = 8;
+static Int  s_botAttackCheckSeconds = 5;
+static Int  s_botAttackCooldownSeconds = 18;
+static Int  s_botWaveGrowSeconds = 25;
+static Int  s_botMaxWaveUnits = 28;
+static Int  s_botJudgeSeconds = 75;
 
 static void botLog( const char *text )
 {
@@ -116,7 +116,7 @@ static void loadBrain()
 
 	FILE *f = fopen("AIBoostBrain.txt", "r");
 	if (f == nullptr) {
-		botLog("brain file not found - starting fresh (V3.1)");
+		botLog("brain file not found - starting fresh (V3.2)");
 		return;
 	}
 	char line[64];
@@ -133,7 +133,7 @@ static void loadBrain()
 	clampBrain();
 
 	char buf[100];
-	sprintf(buf, "brain loaded (V3.1): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
+	sprintf(buf, "brain loaded (V3.2): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
 	botLog(buf);
 }
 
@@ -156,7 +156,7 @@ static void loadBotConfig()
 
 	FILE *f = fopen("AIBoost.txt", "r");
 	if (f == nullptr) {
-		botLog("AIBoost.txt NOT found - using V3.1 defaults");
+		botLog("AIBoost.txt NOT found - using V3.2 defaults");
 		return;
 	}
 	char line[128];
@@ -198,7 +198,7 @@ static void loadBotConfig()
 	if (s_botJudgeSeconds < 20)			s_botJudgeSeconds = 20;
 	if (s_botMaxWaveUnits < s_botAttackMinUnits)	s_botMaxWaveUnits = s_botAttackMinUnits;
 
-	botLog("AIBoost.txt loaded (V3.1 engine active)");
+	botLog("AIBoost.txt loaded (V3.2 engine active)");
 }
 
 static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
@@ -377,8 +377,8 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		wavePowerNeeded = s_botMaxWaveUnits;
 	}
 	wavePowerNeeded += s_brainWaveBonus;
-	if (wavePowerNeeded < 4)  wavePowerNeeded = 4;
-	if (wavePowerNeeded > 28) wavePowerNeeded = 28;
+	if (wavePowerNeeded < 3)  wavePowerNeeded = 3;
+	if (wavePowerNeeded > 32) wavePowerNeeded = 32;
 
 	// Pass 0: count units and weighted combat power at home
 	Int rawUnitsAtHome = 0;
@@ -421,7 +421,7 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	Int currentPower = weightedPowerTimes2 / 2;
 	Int idleDuration = seconds - s_lastAttackSeconds[idx];
 	Bool inCooldown = (idleDuration < s_botAttackCooldownSeconds);
-	Bool isStalled = (idleDuration >= 60 && rawUnitsAtHome >= 5);
+	Bool isStalled = (idleDuration >= 35 && rawUnitsAtHome >= 4);
 
 	if (inCooldown && !isStalled) {
 		char buf[220];
@@ -443,11 +443,11 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		s_brainWaveBonus -= 1;
 		clampBrain();
 		saveBrain();
-		botLog("STALL BREAKER TRIGGERED: launching available forces (V3.1)");
+		botLog("STALL BREAKER TRIGGERED: launching available forces (V3.2)");
 	}
 
-	Int defendersToKeep = rawUnitsAtHome / 4;
-	if (defendersToKeep < 3) defendersToKeep = 3;
+	Int defendersToKeep = rawUnitsAtHome / 5;
+	if (defendersToKeep < 2) defendersToKeep = 2;
 	Int maxToSend = rawUnitsAtHome - defendersToKeep;
 	if (maxToSend < 1) return;
 
