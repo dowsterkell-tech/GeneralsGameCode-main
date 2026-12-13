@@ -79,6 +79,7 @@ static Int  s_botAttackMinUnits = 8;       // send a wave when at least this man
 static Int  s_botAttackCheckSeconds = 10;  // how often the attack controller looks at the army
 static Int  s_botWaveGrowSeconds = 30;     // the wave size grows by 1 unit every this many seconds (0 = never)
 static Int  s_botMaxWaveUnits = 25;        // the wave size never grows beyond this
+static Int  s_botJudgeSeconds = 90;        // how long after a wave leaves the bot judges how it went
 
 // Writes one line to AIBoostLog.txt (game folder) so we can see what the bot is doing.
 static void botLog( const char *text )
@@ -88,6 +89,65 @@ static void botLog( const char *text )
 		fprintf(f, "%s\n", text);
 		fclose(f);
 	}
+}
+
+// ---- THE BRAIN: what the bot has learned so far from its own waves (saved in AIBoostBrain.txt) ----
+static Int  s_brainWaveBonus = 0;      // extra units added to every wave, learned from how past waves went
+static Int  s_brainWaves = 0;          // how many waves have been judged so far (across all matches)
+static Bool s_brainLoaded = false;
+
+#define BOT_MAX_PLAYERS 16
+#define BOT_MAX_TRACKED 64
+static ObjectID     s_waveIds[BOT_MAX_PLAYERS][BOT_MAX_TRACKED];  // units of the wave being judged
+static Int          s_waveCount[BOT_MAX_PLAYERS];                 // 0 = no wave is being judged
+static UnsignedInt  s_waveJudgeFrame[BOT_MAX_PLAYERS];            // when to judge it
+static UnsignedInt  s_botLastFrame = 0;
+
+static void clampBrain()
+{
+	if (s_brainWaveBonus < -4)	s_brainWaveBonus = -4;
+	if (s_brainWaveBonus > 30)	s_brainWaveBonus = 30;
+	if (s_brainWaves < 0)		s_brainWaves = 0;
+}
+
+static void loadBrain()
+{
+	if (s_brainLoaded) {
+		return;
+	}
+	s_brainLoaded = true;
+
+	FILE *f = fopen("AIBoostBrain.txt", "r");
+	if (f == nullptr) {
+		botLog("brain file not found - starting fresh");
+		return;
+	}
+	char line[64];
+	while (fgets(line, sizeof(line), f)) {
+		char key[32];
+		int value = 0;
+		if (sscanf(line, " %31[^= ] = %d", key, &value) != 2) {
+			continue;
+		}
+		if (strcmp(key, "WaveBonus") == 0)		s_brainWaveBonus = value;
+		else if (strcmp(key, "Waves") == 0)		s_brainWaves = value;
+	}
+	fclose(f);
+	clampBrain();
+
+	char buf[100];
+	sprintf(buf, "brain loaded: WaveBonus=%d  Waves judged so far=%d", s_brainWaveBonus, s_brainWaves);
+	botLog(buf);
+}
+
+static void saveBrain()
+{
+	FILE *f = fopen("AIBoostBrain.txt", "w");
+	if (f == nullptr) {
+		return;
+	}
+	fprintf(f, "WaveBonus=%d\nWaves=%d\n", s_brainWaveBonus, s_brainWaves);
+	fclose(f);
 }
 
 static void loadBotConfig()
@@ -122,6 +182,7 @@ static void loadBotConfig()
 		else if (strcmp(key, "AttackCheckSeconds") == 0)	s_botAttackCheckSeconds = value;
 		else if (strcmp(key, "WaveGrowSeconds") == 0)		s_botWaveGrowSeconds = value;
 		else if (strcmp(key, "MaxWaveUnits") == 0)			s_botMaxWaveUnits = value;
+		else if (strcmp(key, "JudgeSeconds") == 0)			s_botJudgeSeconds = value;
 	}
 	fclose(f);
 
@@ -136,6 +197,7 @@ static void loadBotConfig()
 	if (s_botAttackMinUnits < 1)		s_botAttackMinUnits = 1;
 	if (s_botAttackCheckSeconds < 2)	s_botAttackCheckSeconds = 2;
 	if (s_botWaveGrowSeconds < 0)		s_botWaveGrowSeconds = 0;
+	if (s_botJudgeSeconds < 20)			s_botJudgeSeconds = 20;
 	if (s_botMaxWaveUnits < s_botAttackMinUnits)	s_botMaxWaveUnits = s_botAttackMinUnits;
 
 	botLog("AIBoost.txt found and loaded");
@@ -248,9 +310,51 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	}
 
 	UnsignedInt frame = TheGameLogic->getFrame();
+
+	// A new match starts when the frame counter goes back to the beginning: forget old waves.
+	if (frame < s_botLastFrame) {
+		for (Int i = 0; i < BOT_MAX_PLAYERS; i++) {
+			s_waveCount[i] = 0;
+		}
+	}
+	s_botLastFrame = frame;
+
 	if (frame % (UnsignedInt)(s_botAttackCheckSeconds * LOGICFRAMES_PER_SECOND) != 0) {
 		return;
 	}
+	loadBrain();
+
+	Int idx = me->getPlayerIndex();
+	if (idx < 0 || idx >= BOT_MAX_PLAYERS) {
+		return;
+	}
+
+	// Judge the last wave: how many of its units are still alive? That is how the bot learns.
+	if (s_waveCount[idx] > 0 && frame >= s_waveJudgeFrame[idx]) {
+		Int launched = s_waveCount[idx];
+		Int alive = 0;
+		for (Int i = 0; i < launched; i++) {
+			if (TheGameLogic->findObjectByID(s_waveIds[idx][i]) != nullptr) {
+				alive++;
+			}
+		}
+		Int percent = (alive * 100) / launched;
+		Int change = 0;
+		if (percent < 40)		change = 3;		// the wave got wiped out: come back bigger.
+		else if (percent < 70)	change = 1;		// it took heavy losses: a bit bigger.
+		else if (percent > 85)	change = -1;	// it won easily: attack more often.
+		s_brainWaveBonus += change;
+		s_brainWaves++;
+		clampBrain();
+		saveBrain();
+		s_waveCount[idx] = 0;
+
+		char msg[160];
+		sprintf(msg, "WAVE RESULT: launched=%d alive=%d (%d%%)  ->  WaveBonus is now %d  (waves judged: %d)",
+			launched, alive, percent, s_brainWaveBonus, s_brainWaves);
+		botLog(msg);
+	}
+
 	Int seconds = (Int)(frame / LOGICFRAMES_PER_SECOND);
 	if (seconds < s_botAttackStartSeconds) {
 		return;
@@ -279,10 +383,19 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	if (waveSize > s_botMaxWaveUnits) {
 		waveSize = s_botMaxWaveUnits;
 	}
+	waveSize += s_brainWaveBonus;	// what the bot has learned from past waves
+	if (waveSize < 3) {
+		waveSize = 3;
+	}
+	if (waveSize > 60) {
+		waveSize = 60;
+	}
 
 	// Pass 0 counts the army units at home, pass 1 sends them (only if there are enough).
 	Int homeCount = 0;
 	Int sent = 0;
+	Bool trackThisWave = (s_waveCount[idx] == 0);	// only one wave is judged at a time
+	Int trackedCount = 0;
 	for (Int pass = 0; pass < 2; pass++)
 	{
 		if (pass == 1 && homeCount < waveSize) {
@@ -324,14 +437,23 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 					} else {
 						ai->aiAttackMoveToPosition( &target, 0x7fffffff, CMD_FROM_AI );
 						sent++;
+						if (trackThisWave && trackedCount < BOT_MAX_TRACKED) {
+							s_waveIds[idx][trackedCount] = obj->getID();
+							trackedCount++;
+						}
 					}
 				}
 			}
 		}
 	}
 
-	char buf[160];
-	sprintf(buf, "t=%ds  army at home=%d  wave size needed=%d  sent=%d", seconds, homeCount, waveSize, sent);
+	if (trackThisWave && trackedCount > 0) {
+		s_waveCount[idx] = trackedCount;
+		s_waveJudgeFrame[idx] = frame + (UnsignedInt)(s_botJudgeSeconds * LOGICFRAMES_PER_SECOND);
+	}
+
+	char buf[200];
+	sprintf(buf, "t=%ds  army at home=%d  wave size needed=%d (learned bonus %d)  sent=%d", seconds, homeCount, waveSize, s_brainWaveBonus, sent);
 	botLog(buf);
 }
 
