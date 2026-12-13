@@ -57,7 +57,6 @@
 #include "GameClient/TerrainVisual.h"
 #include <stdio.h>
 #include <string.h>
-#include <direct.h>
 
 
 #define USE_DOZER 1
@@ -160,7 +159,7 @@ static void loadBotConfig()
 	s_botConfigLoaded = true;
 
 	char cwd[512];
-	if (_getcwd(cwd, sizeof(cwd)) != nullptr) {
+	if (GetCurrentDirectoryA(sizeof(cwd), cwd) > 0) {
 		char pathMsg[600];
 		sprintf(pathMsg, "V4.0 Working Directory: %s", cwd);
 		botLog(pathMsg);
@@ -349,7 +348,7 @@ static Bool findTacticalTarget( Player *enemy, const Coord3D *homePos, Bool pref
 						bestDozer = obj;
 					}
 				} else if (obj->isKindOf(KINDOF_STRUCTURE) && !obj->isKindOf(KINDOF_CONSERVATIVE_BUILDING)) {
-					if (obj->isKindOf(KINDOF_CASH_GENERATOR) || obj->isKindOf(KINDOF_SUPPLY_GATHERING_CENTER)) {
+					if (obj->isKindOf(KINDOF_CASH_GENERATOR) || obj->isKindOf(KINDOF_FS_SUPPLY_CENTER)) {
 						if (d2 < bestSupplyDistSqr) {
 							bestSupplyDistSqr = d2;
 							bestSupply = obj;
