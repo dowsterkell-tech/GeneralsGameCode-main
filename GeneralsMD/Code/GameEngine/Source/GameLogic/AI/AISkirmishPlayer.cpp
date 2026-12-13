@@ -63,19 +63,19 @@
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
-// TRAINING BOT BOOST V3 (VC6 Compatible - Deathball Cooldown) ///////////////////////////////////
+// TRAINING BOT BOOST V3.1 (VC6 Compatible - Non-Negative Brain & Faster Stall Break) ////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 static Bool s_botConfigLoaded = false;
-static Int  s_botStartBonus = 35;
-static Int  s_botMaxBonus = 85;
-static Int  s_botWarmupSeconds = 30;
-static Int  s_botRampSeconds = 300;
+static Int  s_botStartBonus = 50;
+static Int  s_botMaxBonus = 120;
+static Int  s_botWarmupSeconds = 20;
+static Int  s_botRampSeconds = 240;
 static Int  s_botOnlyBrutal = 1;
-static Int  s_botAttackStartSeconds = 90;
+static Int  s_botAttackStartSeconds = 75;
 static Int  s_botAttackMinUnits = 12;
 static Int  s_botAttackCheckSeconds = 10;
-static Int  s_botAttackCooldownSeconds = 30;
-static Int  s_botWaveGrowSeconds = 45;
+static Int  s_botAttackCooldownSeconds = 25;
+static Int  s_botWaveGrowSeconds = 40;
 static Int  s_botMaxWaveUnits = 24;
 static Int  s_botJudgeSeconds = 90;
 
@@ -102,7 +102,7 @@ static UnsignedInt  s_botLastFrame = 0;
 
 static void clampBrain()
 {
-	if (s_brainWaveBonus < -3)	s_brainWaveBonus = -3;
+	if (s_brainWaveBonus < 0)	s_brainWaveBonus = 0;
 	if (s_brainWaveBonus > 6)	s_brainWaveBonus = 6;
 	if (s_brainWaves < 0)		s_brainWaves = 0;
 }
@@ -116,7 +116,7 @@ static void loadBrain()
 
 	FILE *f = fopen("AIBoostBrain.txt", "r");
 	if (f == nullptr) {
-		botLog("brain file not found - starting fresh (V3)");
+		botLog("brain file not found - starting fresh (V3.1)");
 		return;
 	}
 	char line[64];
@@ -133,7 +133,7 @@ static void loadBrain()
 	clampBrain();
 
 	char buf[100];
-	sprintf(buf, "brain loaded (V3): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
+	sprintf(buf, "brain loaded (V3.1): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
 	botLog(buf);
 }
 
@@ -156,7 +156,7 @@ static void loadBotConfig()
 
 	FILE *f = fopen("AIBoost.txt", "r");
 	if (f == nullptr) {
-		botLog("AIBoost.txt NOT found - using V3 defaults");
+		botLog("AIBoost.txt NOT found - using V3.1 defaults");
 		return;
 	}
 	char line[128];
@@ -198,7 +198,7 @@ static void loadBotConfig()
 	if (s_botJudgeSeconds < 20)			s_botJudgeSeconds = 20;
 	if (s_botMaxWaveUnits < s_botAttackMinUnits)	s_botMaxWaveUnits = s_botAttackMinUnits;
 
-	botLog("AIBoost.txt loaded (V3 engine active)");
+	botLog("AIBoost.txt loaded (V3.1 engine active)");
 }
 
 static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
@@ -421,7 +421,7 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	Int currentPower = weightedPowerTimes2 / 2;
 	Int idleDuration = seconds - s_lastAttackSeconds[idx];
 	Bool inCooldown = (idleDuration < s_botAttackCooldownSeconds);
-	Bool isStalled = (idleDuration >= 90 && rawUnitsAtHome >= 6);
+	Bool isStalled = (idleDuration >= 60 && rawUnitsAtHome >= 5);
 
 	if (inCooldown && !isStalled) {
 		char buf[220];
@@ -439,11 +439,11 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		return;
 	}
 
-	if (isStalled && s_brainWaveBonus > -3) {
-		s_brainWaveBonus -= 2;
+	if (isStalled && s_brainWaveBonus > 0) {
+		s_brainWaveBonus -= 1;
 		clampBrain();
 		saveBrain();
-		botLog("STALL BREAKER TRIGGERED: launching available forces and lowering WaveBonus");
+		botLog("STALL BREAKER TRIGGERED: launching available forces (V3.1)");
 	}
 
 	Int defendersToKeep = rawUnitsAtHome / 4;
