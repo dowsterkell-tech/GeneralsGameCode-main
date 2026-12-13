@@ -55,9 +55,95 @@
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameClient/TerrainVisual.h"
+#include <stdio.h>
+#include <string.h>
 
 
 #define USE_DOZER 1
+
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+// TRAINING BOT BOOST /////////////////////////////////////////////////////////////////////////////
+// Gives Brutal skirmish AIs extra income that ramps up over time, so they out-produce the player
+// the way a strong opponent would. Offline skirmish practice only.
+// Settings are read from "AIBoost.txt" in the game folder, so they can be tuned without rebuilding.
+///////////////////////////////////////////////////////////////////////////////////////////////////
+static Bool s_botConfigLoaded = false;
+static Int  s_botStartBonus = 10;       // $ per second right after the warm-up ends
+static Int  s_botMaxBonus = 40;         // $ per second once the ramp has finished
+static Int  s_botWarmupSeconds = 90;    // no bonus before this many seconds of game time
+static Int  s_botRampSeconds = 600;     // seconds to go from StartBonus up to MaxBonus
+static Int  s_botOnlyBrutal = 1;        // 1 = only Brutal AI gets the bonus, 0 = every skirmish AI
+
+static void loadBotConfig()
+{
+	if (s_botConfigLoaded) {
+		return;
+	}
+	s_botConfigLoaded = true;
+
+	FILE *f = fopen("AIBoost.txt", "r");
+	if (f == nullptr) {
+		return; // no file, keep the defaults.
+	}
+	char line[128];
+	while (fgets(line, sizeof(line), f)) {
+		char key[64];
+		int value = 0;
+		if (line[0] == '#' || line[0] == ';') {
+			continue;
+		}
+		if (sscanf(line, " %63[^= ] = %d", key, &value) != 2) {
+			continue;
+		}
+		if (strcmp(key, "StartBonus") == 0)			s_botStartBonus = value;
+		else if (strcmp(key, "MaxBonus") == 0)		s_botMaxBonus = value;
+		else if (strcmp(key, "WarmupSeconds") == 0)	s_botWarmupSeconds = value;
+		else if (strcmp(key, "RampSeconds") == 0)	s_botRampSeconds = value;
+		else if (strcmp(key, "OnlyBrutal") == 0)	s_botOnlyBrutal = value;
+	}
+	fclose(f);
+
+	// keep the numbers sane.
+	if (s_botStartBonus < 0)	s_botStartBonus = 0;
+	if (s_botStartBonus > 500)	s_botStartBonus = 500;
+	if (s_botMaxBonus < 0)		s_botMaxBonus = 0;
+	if (s_botMaxBonus > 500)	s_botMaxBonus = 500;
+	if (s_botWarmupSeconds < 0)	s_botWarmupSeconds = 0;
+	if (s_botRampSeconds < 0)	s_botRampSeconds = 0;
+}
+
+static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
+{
+	loadBotConfig();
+
+	if (s_botOnlyBrutal != 0 && difficulty != DIFFICULTY_HARD) {
+		return;
+	}
+
+	// Pay out once per second.
+	UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame % LOGICFRAMES_PER_SECOND != 0) {
+		return;
+	}
+
+	Int seconds = (Int)(frame / LOGICFRAMES_PER_SECOND);
+	if (seconds < s_botWarmupSeconds) {
+		return;
+	}
+
+	Int bonus = s_botStartBonus;
+	if (s_botRampSeconds > 0 && s_botMaxBonus > s_botStartBonus) {
+		Int elapsed = seconds - s_botWarmupSeconds;
+		if (elapsed > s_botRampSeconds) {
+			elapsed = s_botRampSeconds;
+		}
+		bonus = s_botStartBonus + ((s_botMaxBonus - s_botStartBonus) * elapsed) / s_botRampSeconds;
+	}
+	if (bonus > 0) {
+		player->getMoney()->deposit( (UnsignedInt)bonus, FALSE );
+	}
+}
 
 
 
@@ -953,6 +1039,7 @@ void AISkirmishPlayer::doTeamBuilding()
 void AISkirmishPlayer::update()
 {
 	AIPlayer::update();
+	applyTrainingBotIncome( m_player, getAIDifficulty() );
 }
 
 //----------------------------------------------------------------------------------------------------------
