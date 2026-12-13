@@ -74,6 +74,9 @@ static Int  s_botMaxBonus = 40;         // $ per second once the ramp has finish
 static Int  s_botWarmupSeconds = 90;    // no bonus before this many seconds of game time
 static Int  s_botRampSeconds = 600;     // seconds to go from StartBonus up to MaxBonus
 static Int  s_botOnlyBrutal = 1;        // 1 = only Brutal AI gets the bonus, 0 = every skirmish AI
+static Int  s_botAttackStartSeconds = 150; // the attack controller starts after this many seconds
+static Int  s_botAttackMinUnits = 8;       // send a wave when at least this many army units are idle
+static Int  s_botAttackCheckSeconds = 10;  // how often the attack controller looks at the army
 
 static void loadBotConfig()
 {
@@ -101,6 +104,9 @@ static void loadBotConfig()
 		else if (strcmp(key, "WarmupSeconds") == 0)	s_botWarmupSeconds = value;
 		else if (strcmp(key, "RampSeconds") == 0)	s_botRampSeconds = value;
 		else if (strcmp(key, "OnlyBrutal") == 0)	s_botOnlyBrutal = value;
+		else if (strcmp(key, "AttackStartSeconds") == 0)	s_botAttackStartSeconds = value;
+		else if (strcmp(key, "AttackMinUnits") == 0)		s_botAttackMinUnits = value;
+		else if (strcmp(key, "AttackCheckSeconds") == 0)	s_botAttackCheckSeconds = value;
 	}
 	fclose(f);
 
@@ -111,6 +117,9 @@ static void loadBotConfig()
 	if (s_botMaxBonus > 500)	s_botMaxBonus = 500;
 	if (s_botWarmupSeconds < 0)	s_botWarmupSeconds = 0;
 	if (s_botRampSeconds < 0)	s_botRampSeconds = 0;
+	if (s_botAttackStartSeconds < 0)	s_botAttackStartSeconds = 0;
+	if (s_botAttackMinUnits < 1)		s_botAttackMinUnits = 1;
+	if (s_botAttackCheckSeconds < 2)	s_botAttackCheckSeconds = 2;
 }
 
 static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
@@ -142,6 +151,121 @@ static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
 	}
 	if (bonus > 0) {
 		player->getMoney()->deposit( (UnsignedInt)bonus, FALSE );
+	}
+}
+
+// Center of the enemy's base (average position of their structures).
+static Bool getEnemyBaseCenter( Player *enemy, Coord3D *center )
+{
+	Real sumX = 0.0f;
+	Real sumY = 0.0f;
+	Int count = 0;
+
+	Player::PlayerTeamList::const_iterator it;
+	for (it = enemy->getPlayerTeams()->begin(); it != enemy->getPlayerTeams()->end(); ++it)
+	{
+		for (DLINK_ITERATOR<Team> teamIter = (*it)->iterate_TeamInstanceList(); !teamIter.done(); teamIter.advance())
+		{
+			Team *team = teamIter.cur();
+			if (!team) {
+				continue;
+			}
+			for (DLINK_ITERATOR<Object> objIter = team->iterate_TeamMemberList(); !objIter.done(); objIter.advance())
+			{
+				Object *obj = objIter.cur();
+				if (!obj) {
+					continue;
+				}
+				if (!obj->isKindOf(KINDOF_STRUCTURE)) {
+					continue;
+				}
+				if (obj->isKindOf(KINDOF_CONSERVATIVE_BUILDING)) {
+					continue; // captured tech buildings, sneak attack buildings.
+				}
+				const Coord3D *pos = obj->getPosition();
+				sumX += pos->x;
+				sumY += pos->y;
+				count++;
+				center->z = pos->z;
+			}
+		}
+	}
+	if (count == 0) {
+		return false;
+	}
+	center->x = sumX / count;
+	center->y = sumY / count;
+	return true;
+}
+
+// Looks at the army of this AI. If enough combat units are standing around idle, sends them all to
+// attack-move on the enemy base. This is what makes the bot actually use what it builds.
+static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty difficulty )
+{
+	loadBotConfig();
+
+	if (s_botOnlyBrutal != 0 && difficulty != DIFFICULTY_HARD) {
+		return;
+	}
+	if (enemy == nullptr) {
+		return;
+	}
+
+	UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame % (UnsignedInt)(s_botAttackCheckSeconds * LOGICFRAMES_PER_SECOND) != 0) {
+		return;
+	}
+	Int seconds = (Int)(frame / LOGICFRAMES_PER_SECOND);
+	if (seconds < s_botAttackStartSeconds) {
+		return;
+	}
+
+	Coord3D target;
+	target.zero();
+	if (!getEnemyBaseCenter(enemy, &target)) {
+		return;
+	}
+
+	// Pass 0 counts the idle army units, pass 1 sends them (only if there are enough).
+	Int idleCount = 0;
+	for (Int pass = 0; pass < 2; pass++)
+	{
+		if (pass == 1 && idleCount < s_botAttackMinUnits) {
+			return;
+		}
+		Player::PlayerTeamList::const_iterator it;
+		for (it = me->getPlayerTeams()->begin(); it != me->getPlayerTeams()->end(); ++it)
+		{
+			for (DLINK_ITERATOR<Team> teamIter = (*it)->iterate_TeamInstanceList(); !teamIter.done(); teamIter.advance())
+			{
+				Team *team = teamIter.cur();
+				if (!team) {
+					continue;
+				}
+				for (DLINK_ITERATOR<Object> objIter = team->iterate_TeamMemberList(); !objIter.done(); objIter.advance())
+				{
+					Object *obj = objIter.cur();
+					if (!obj) {
+						continue;
+					}
+					if (obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_DOZER) || obj->isKindOf(KINDOF_HARVESTER)) {
+						continue;
+					}
+					if (!obj->isKindOf(KINDOF_INFANTRY) && !obj->isKindOf(KINDOF_VEHICLE)) {
+						continue;
+					}
+					AIUpdateInterface *ai = obj->getAIUpdateInterface();
+					if (ai == nullptr || !ai->isIdle()) {
+						continue;
+					}
+					if (pass == 0) {
+						idleCount++;
+					} else {
+						ai->aiAttackMoveToPosition( &target, 0x7fffffff, CMD_FROM_AI );
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -1040,6 +1164,7 @@ void AISkirmishPlayer::update()
 {
 	AIPlayer::update();
 	applyTrainingBotIncome( m_player, getAIDifficulty() );
+	applyTrainingBotAttack( m_player, getAiEnemy(), getAIDifficulty() );
 }
 
 //----------------------------------------------------------------------------------------------------------
