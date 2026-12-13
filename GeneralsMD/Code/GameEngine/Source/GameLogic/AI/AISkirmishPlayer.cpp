@@ -57,27 +57,32 @@
 #include "GameClient/TerrainVisual.h"
 #include <stdio.h>
 #include <string.h>
+#include <direct.h>
 
 
 #define USE_DOZER 1
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
-// TRAINING BOT BOOST V3.2 (VC6 Compatible - Early Pressure & 35s Stall Break) ///////////////////
+// TACTICAL AI ENGINE V4.0 (VC6 / Win32 Compatible - Dozer Hunt, Mass Grouping, Zero Memory Loss) //
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 static Bool s_botConfigLoaded = false;
-static Int  s_botStartBonus = 80;
-static Int  s_botMaxBonus = 160;
+static Int  s_botStartBonus = 120;
+static Int  s_botMaxBonus = 220;
 static Int  s_botWarmupSeconds = 10;
 static Int  s_botRampSeconds = 180;
 static Int  s_botOnlyBrutal = 1;
-static Int  s_botAttackStartSeconds = 45;
-static Int  s_botAttackMinUnits = 8;
+static Int  s_botAttackStartSeconds = 50;
+static Int  s_botAttackMinUnits = 10;
 static Int  s_botAttackCheckSeconds = 5;
-static Int  s_botAttackCooldownSeconds = 18;
+static Int  s_botAttackCooldownSeconds = 16;
 static Int  s_botWaveGrowSeconds = 25;
-static Int  s_botMaxWaveUnits = 28;
-static Int  s_botJudgeSeconds = 75;
+static Int  s_botMaxWaveUnits = 30;
+static Int  s_botJudgeSeconds = 80;
+static Int  s_botStallSeconds = 45;
+static Int  s_botMinMassUnits = 8;
+static Int  s_botHarassEconomy = 1;
+static Int  s_botDefenderPercent = 15;
 
 static void botLog( const char *text )
 {
@@ -116,7 +121,7 @@ static void loadBrain()
 
 	FILE *f = fopen("AIBoostBrain.txt", "r");
 	if (f == nullptr) {
-		botLog("brain file not found - starting fresh (V3.2)");
+		botLog("brain file not found - starting fresh (V4.0 Tactical)");
 		return;
 	}
 	char line[64];
@@ -132,8 +137,8 @@ static void loadBrain()
 	fclose(f);
 	clampBrain();
 
-	char buf[100];
-	sprintf(buf, "brain loaded (V3.2): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
+	char buf[120];
+	sprintf(buf, "brain loaded (V4.0 Tactical): WaveBonus=%d  Waves judged=%d", s_brainWaveBonus, s_brainWaves);
 	botLog(buf);
 }
 
@@ -154,16 +159,23 @@ static void loadBotConfig()
 	}
 	s_botConfigLoaded = true;
 
+	char cwd[512];
+	if (_getcwd(cwd, sizeof(cwd)) != nullptr) {
+		char pathMsg[600];
+		sprintf(pathMsg, "V4.0 Working Directory: %s", cwd);
+		botLog(pathMsg);
+	}
+
 	FILE *f = fopen("AIBoost.txt", "r");
 	if (f == nullptr) {
-		botLog("AIBoost.txt NOT found - using V3.2 defaults");
+		botLog("AIBoost.txt NOT found in Working Directory - using V4.0 Tactical defaults");
 		return;
 	}
 	char line[128];
 	while (fgets(line, sizeof(line), f)) {
 		char key[64];
 		int value = 0;
-		if (line[0] == '#' || line[0] == ';') {
+		if (line[0] == '#' || line[0] == ';' || line[0] == '\n' || line[0] == '\r') {
 			continue;
 		}
 		if (sscanf(line, " %63[^= ] = %d", key, &value) != 2) {
@@ -181,13 +193,17 @@ static void loadBotConfig()
 		else if (strcmp(key, "WaveGrowSeconds") == 0)		s_botWaveGrowSeconds = value;
 		else if (strcmp(key, "MaxWaveUnits") == 0)			s_botMaxWaveUnits = value;
 		else if (strcmp(key, "JudgeSeconds") == 0)			s_botJudgeSeconds = value;
+		else if (strcmp(key, "StallSeconds") == 0)			s_botStallSeconds = value;
+		else if (strcmp(key, "MinMassUnits") == 0)			s_botMinMassUnits = value;
+		else if (strcmp(key, "HarassEconomy") == 0)			s_botHarassEconomy = value;
+		else if (strcmp(key, "DefenderPercent") == 0)		s_botDefenderPercent = value;
 	}
 	fclose(f);
 
 	if (s_botStartBonus < 0)			s_botStartBonus = 0;
-	if (s_botStartBonus > 500)			s_botStartBonus = 500;
+	if (s_botStartBonus > 1000)			s_botStartBonus = 1000;
 	if (s_botMaxBonus < 0)				s_botMaxBonus = 0;
-	if (s_botMaxBonus > 500)			s_botMaxBonus = 500;
+	if (s_botMaxBonus > 1000)			s_botMaxBonus = 1000;
 	if (s_botWarmupSeconds < 0)			s_botWarmupSeconds = 0;
 	if (s_botRampSeconds < 0)			s_botRampSeconds = 0;
 	if (s_botAttackStartSeconds < 0)	s_botAttackStartSeconds = 0;
@@ -196,9 +212,17 @@ static void loadBotConfig()
 	if (s_botAttackCooldownSeconds < 5)	s_botAttackCooldownSeconds = 5;
 	if (s_botWaveGrowSeconds < 0)		s_botWaveGrowSeconds = 0;
 	if (s_botJudgeSeconds < 20)			s_botJudgeSeconds = 20;
+	if (s_botStallSeconds < 15)			s_botStallSeconds = 15;
+	if (s_botMinMassUnits < 2)			s_botMinMassUnits = 2;
+	if (s_botDefenderPercent < 0)		s_botDefenderPercent = 0;
+	if (s_botDefenderPercent > 50)		s_botDefenderPercent = 50;
 	if (s_botMaxWaveUnits < s_botAttackMinUnits)	s_botMaxWaveUnits = s_botAttackMinUnits;
 
-	botLog("AIBoost.txt loaded (V3.2 engine active)");
+	char cfgMsg[220];
+	sprintf(cfgMsg, "AIBoost.txt loaded (V4.0 Tactical): Bonus=%d->%d, Start=%ds, Check=%ds, CD=%ds, Stall=%ds, Mass=%d",
+		s_botStartBonus, s_botMaxBonus, s_botAttackStartSeconds, s_botAttackCheckSeconds,
+		s_botAttackCooldownSeconds, s_botStallSeconds, s_botMinMassUnits);
+	botLog(cfgMsg);
 }
 
 static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
@@ -290,6 +314,78 @@ static Bool getBaseCenterAndSpread( Player *player, Coord3D *center, Real *maxDi
 	return true;
 }
 
+// V4.0 Tactical Target Selection: Find enemy Dozers, Supply Centers, or exposed structures
+static Bool findTacticalTarget( Player *enemy, const Coord3D *homePos, Bool preferEconomy, Coord3D *outTarget, const char **outTargetType )
+{
+	Object *bestDozer = nullptr;
+	Real bestDozerDistSqr = 1e18f;
+
+	Object *bestSupply = nullptr;
+	Real bestSupplyDistSqr = 1e18f;
+
+	Object *bestNearestBldg = nullptr;
+	Real bestBldgDistSqr = 1e18f;
+
+	Player::PlayerTeamList::const_iterator it;
+	for (it = enemy->getPlayerTeams()->begin(); it != enemy->getPlayerTeams()->end(); ++it)
+	{
+		for (DLINK_ITERATOR<Team> teamIter = (*it)->iterate_TeamInstanceList(); !teamIter.done(); teamIter.advance())
+		{
+			Team *team = teamIter.cur();
+			if (!team) continue;
+			for (DLINK_ITERATOR<Object> objIter = team->iterate_TeamMemberList(); !objIter.done(); objIter.advance())
+			{
+				Object *obj = objIter.cur();
+				if (!obj || obj->isEffectivelyDead()) continue;
+
+				const Coord3D *pos = obj->getPosition();
+				Real dx = pos->x - homePos->x;
+				Real dy = pos->y - homePos->y;
+				Real d2 = dx*dx + dy*dy;
+
+				if (obj->isKindOf(KINDOF_DOZER) || obj->isKindOf(KINDOF_HARVESTER)) {
+					if (d2 < bestDozerDistSqr) {
+						bestDozerDistSqr = d2;
+						bestDozer = obj;
+					}
+				} else if (obj->isKindOf(KINDOF_STRUCTURE) && !obj->isKindOf(KINDOF_CONSERVATIVE_BUILDING)) {
+					if (obj->isKindOf(KINDOF_CASH_GENERATOR) || obj->isKindOf(KINDOF_SUPPLY_GATHERING_CENTER)) {
+						if (d2 < bestSupplyDistSqr) {
+							bestSupplyDistSqr = d2;
+							bestSupply = obj;
+						}
+					}
+					if (d2 < bestBldgDistSqr) {
+						bestBldgDistSqr = d2;
+						bestNearestBldg = obj;
+					}
+				}
+			}
+		}
+	}
+
+	if (preferEconomy) {
+		if (bestDozer != nullptr) {
+			*outTarget = *bestDozer->getPosition();
+			*outTargetType = "DOZER/HARVESTER";
+			return true;
+		}
+		if (bestSupply != nullptr) {
+			*outTarget = *bestSupply->getPosition();
+			*outTargetType = "SUPPLY/ECONOMY";
+			return true;
+		}
+	}
+
+	if (bestNearestBldg != nullptr) {
+		*outTarget = *bestNearestBldg->getPosition();
+		*outTargetType = "FRONT_STRUCTURE";
+		return true;
+	}
+
+	return false;
+}
+
 static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty difficulty )
 {
 	loadBotConfig();
@@ -321,7 +417,7 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		return;
 	}
 
-	// Judge the last wave
+	// Judge the last wave (ONLY judge real waves >= 6 units so tiny harass squads never reset WaveBonus!)
 	if (s_waveCount[idx] > 0 && frame >= s_waveJudgeFrame[idx]) {
 		Int launched = s_waveCount[idx];
 		Int alive = 0;
@@ -332,16 +428,16 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		}
 		Int percent = (alive * 100) / launched;
 		Int change = 0;
-		if (percent < 20)		change = 2;
-		else if (percent < 35)	change = 1;
-		else if (percent > 60)	change = -1;
+		if (percent < 25)		change = 2;
+		else if (percent < 45)	change = 1;
+		else if (percent > 75)	change = -1;
 		s_brainWaveBonus += change;
 		s_brainWaves++;
 		clampBrain();
 		saveBrain();
 		s_waveCount[idx] = 0;
 
-		char msg[160];
+		char msg[180];
 		sprintf(msg, "WAVE RESULT: launched=%d alive=%d (%d%%) -> WaveBonus=%d (judged: %d)",
 			launched, alive, percent, s_brainWaveBonus, s_brainWaves);
 		botLog(msg);
@@ -355,10 +451,10 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		s_lastAttackSeconds[idx] = s_botAttackStartSeconds;
 	}
 
-	Coord3D target;
-	target.zero();
+	Coord3D baseCenterTarget;
+	baseCenterTarget.zero();
 	Real enemySpread = 0.0f;
-	if (!getBaseCenterAndSpread(enemy, &target, &enemySpread)) {
+	if (!getBaseCenterAndSpread(enemy, &baseCenterTarget, &enemySpread)) {
 		return;
 	}
 	Coord3D home;
@@ -367,7 +463,7 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	if (!getBaseCenterAndSpread(me, &home, &homeSpread)) {
 		return;
 	}
-	Real homeRadiusSqr = homeSpread * 2.0f + 40000.0f;
+	Real homeRadiusSqr = homeSpread * 2.0f + 45000.0f;
 
 	Int wavePowerNeeded = s_botAttackMinUnits;
 	if (s_botWaveGrowSeconds > 0) {
@@ -377,8 +473,8 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		wavePowerNeeded = s_botMaxWaveUnits;
 	}
 	wavePowerNeeded += s_brainWaveBonus;
-	if (wavePowerNeeded < 3)  wavePowerNeeded = 3;
-	if (wavePowerNeeded > 32) wavePowerNeeded = 32;
+	if (wavePowerNeeded < 4)  wavePowerNeeded = 4;
+	if (wavePowerNeeded > 36) wavePowerNeeded = 36;
 
 	// Pass 0: count units and weighted combat power at home
 	Int rawUnitsAtHome = 0;
@@ -421,7 +517,10 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	Int currentPower = weightedPowerTimes2 / 2;
 	Int idleDuration = seconds - s_lastAttackSeconds[idx];
 	Bool inCooldown = (idleDuration < s_botAttackCooldownSeconds);
-	Bool isStalled = (idleDuration >= 35 && rawUnitsAtHome >= 4);
+
+	// Smart Mass Grouping: after 180s require MinMassUnits unless stalled for a long time
+	Int effectiveMinUnits = (seconds > 180) ? s_botMinMassUnits : 4;
+	Bool isStalled = (idleDuration >= s_botStallSeconds && rawUnitsAtHome >= effectiveMinUnits);
 
 	if (inCooldown && !isStalled) {
 		char buf[220];
@@ -439,20 +538,24 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 		return;
 	}
 
-	if (isStalled && s_brainWaveBonus > 0) {
-		s_brainWaveBonus -= 1;
-		clampBrain();
-		saveBrain();
-		botLog("STALL BREAKER TRIGGERED: launching available forces (V3.2)");
+	// V4.0 ZERO MEMORY LOSS: Do NOT decrement WaveBonus when Stall Breaker triggers!
+	if (isStalled) {
+		botLog("STALL BREAKER TRIGGERED: launching grouped forces (V4.0 - Memory Preserved)");
 	}
 
-	Int defendersToKeep = rawUnitsAtHome / 5;
+	Int defendersToKeep = (rawUnitsAtHome * s_botDefenderPercent) / 100;
 	if (defendersToKeep < 2) defendersToKeep = 2;
 	Int maxToSend = rawUnitsAtHome - defendersToKeep;
 	if (maxToSend < 1) return;
 
+	// Choose tactical target: smaller/early waves hunt Dozers & Economy; massive waves crush front/base
+	Coord3D tacticalTarget = baseCenterTarget;
+	const char *targetType = "BASE_CENTER";
+	Bool preferEco = (s_botHarassEconomy != 0) && (maxToSend < 16 || (seconds % 2 == 0));
+	findTacticalTarget(enemy, &home, preferEco, &tacticalTarget, &targetType);
+
 	Int sent = 0;
-	Bool trackThisWave = (s_waveCount[idx] == 0);
+	Bool trackThisWave = (s_waveCount[idx] == 0 && maxToSend >= 6);
 	Int trackedCount = 0;
 
 	Player::PlayerTeamList::const_iterator it1;
@@ -483,7 +586,7 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 				Real dy = pos->y - home.y;
 				if (dx*dx + dy*dy > homeRadiusSqr) continue;
 
-				ai->aiAttackMoveToPosition( &target, 0x7fffffff, CMD_FROM_AI );
+				ai->aiAttackMoveToPosition( &tacticalTarget, 0x7fffffff, CMD_FROM_AI );
 				sent++;
 				if (trackThisWave && trackedCount < BOT_MAX_TRACKED) {
 					s_waveIds[idx][trackedCount] = obj->getID();
@@ -496,14 +599,14 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 	if (sent > 0) {
 		s_lastAttackSeconds[idx] = seconds;
 	}
-	if (trackThisWave && trackedCount > 0) {
+	if (trackThisWave && trackedCount >= 6) {
 		s_waveCount[idx] = trackedCount;
 		s_waveJudgeFrame[idx] = frame + (UnsignedInt)(s_botJudgeSeconds * LOGICFRAMES_PER_SECOND);
 	}
 
-	char buf[220];
-	sprintf(buf, "t=%ds  units=%d (power=%d/%d)  bonus=%d  sent=%d (kept %d defending)",
-		seconds, rawUnitsAtHome, currentPower, wavePowerNeeded, s_brainWaveBonus, sent, defendersToKeep);
+	char buf[240];
+	sprintf(buf, "t=%ds  units=%d (power=%d/%d)  bonus=%d  sent=%d -> [%s] (kept %d defending)",
+		seconds, rawUnitsAtHome, currentPower, wavePowerNeeded, s_brainWaveBonus, sent, targetType, defendersToKeep);
 	botLog(buf);
 }
 
