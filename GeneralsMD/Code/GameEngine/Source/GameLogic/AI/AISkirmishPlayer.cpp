@@ -77,6 +77,18 @@ static Int  s_botOnlyBrutal = 1;        // 1 = only Brutal AI gets the bonus, 0 
 static Int  s_botAttackStartSeconds = 150; // the attack controller starts after this many seconds
 static Int  s_botAttackMinUnits = 8;       // send a wave when at least this many army units are idle
 static Int  s_botAttackCheckSeconds = 10;  // how often the attack controller looks at the army
+static Int  s_botWaveGrowSeconds = 30;     // the wave size grows by 1 unit every this many seconds (0 = never)
+static Int  s_botMaxWaveUnits = 25;        // the wave size never grows beyond this
+
+// Writes one line to AIBoostLog.txt (game folder) so we can see what the bot is doing.
+static void botLog( const char *text )
+{
+	FILE *f = fopen("AIBoostLog.txt", "a");
+	if (f != nullptr) {
+		fprintf(f, "%s\n", text);
+		fclose(f);
+	}
+}
 
 static void loadBotConfig()
 {
@@ -87,6 +99,7 @@ static void loadBotConfig()
 
 	FILE *f = fopen("AIBoost.txt", "r");
 	if (f == nullptr) {
+		botLog("AIBoost.txt NOT found - using default settings");
 		return; // no file, keep the defaults.
 	}
 	char line[128];
@@ -107,6 +120,8 @@ static void loadBotConfig()
 		else if (strcmp(key, "AttackStartSeconds") == 0)	s_botAttackStartSeconds = value;
 		else if (strcmp(key, "AttackMinUnits") == 0)		s_botAttackMinUnits = value;
 		else if (strcmp(key, "AttackCheckSeconds") == 0)	s_botAttackCheckSeconds = value;
+		else if (strcmp(key, "WaveGrowSeconds") == 0)		s_botWaveGrowSeconds = value;
+		else if (strcmp(key, "MaxWaveUnits") == 0)			s_botMaxWaveUnits = value;
 	}
 	fclose(f);
 
@@ -120,6 +135,10 @@ static void loadBotConfig()
 	if (s_botAttackStartSeconds < 0)	s_botAttackStartSeconds = 0;
 	if (s_botAttackMinUnits < 1)		s_botAttackMinUnits = 1;
 	if (s_botAttackCheckSeconds < 2)	s_botAttackCheckSeconds = 2;
+	if (s_botWaveGrowSeconds < 0)		s_botWaveGrowSeconds = 0;
+	if (s_botMaxWaveUnits < s_botAttackMinUnits)	s_botMaxWaveUnits = s_botAttackMinUnits;
+
+	botLog("AIBoost.txt found and loaded");
 }
 
 static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
@@ -154,52 +173,69 @@ static void applyTrainingBotIncome( Player *player, GameDifficulty difficulty )
 	}
 }
 
-// Center of the enemy's base (average position of their structures).
-static Bool getEnemyBaseCenter( Player *enemy, Coord3D *center )
+// Center of a player's base (average position of their structures) and how far the furthest
+// structure is from that center (squared).
+static Bool getBaseCenterAndSpread( Player *player, Coord3D *center, Real *maxDistSqr )
 {
 	Real sumX = 0.0f;
 	Real sumY = 0.0f;
 	Int count = 0;
 
-	Player::PlayerTeamList::const_iterator it;
-	for (it = enemy->getPlayerTeams()->begin(); it != enemy->getPlayerTeams()->end(); ++it)
+	for (Int pass = 0; pass < 2; pass++)
 	{
-		for (DLINK_ITERATOR<Team> teamIter = (*it)->iterate_TeamInstanceList(); !teamIter.done(); teamIter.advance())
+		Player::PlayerTeamList::const_iterator it;
+		for (it = player->getPlayerTeams()->begin(); it != player->getPlayerTeams()->end(); ++it)
 		{
-			Team *team = teamIter.cur();
-			if (!team) {
-				continue;
-			}
-			for (DLINK_ITERATOR<Object> objIter = team->iterate_TeamMemberList(); !objIter.done(); objIter.advance())
+			for (DLINK_ITERATOR<Team> teamIter = (*it)->iterate_TeamInstanceList(); !teamIter.done(); teamIter.advance())
 			{
-				Object *obj = objIter.cur();
-				if (!obj) {
+				Team *team = teamIter.cur();
+				if (!team) {
 					continue;
 				}
-				if (!obj->isKindOf(KINDOF_STRUCTURE)) {
-					continue;
+				for (DLINK_ITERATOR<Object> objIter = team->iterate_TeamMemberList(); !objIter.done(); objIter.advance())
+				{
+					Object *obj = objIter.cur();
+					if (!obj) {
+						continue;
+					}
+					if (!obj->isKindOf(KINDOF_STRUCTURE)) {
+						continue;
+					}
+					if (obj->isKindOf(KINDOF_CONSERVATIVE_BUILDING)) {
+						continue; // captured tech buildings, sneak attack buildings.
+					}
+					const Coord3D *pos = obj->getPosition();
+					if (pass == 0) {
+						sumX += pos->x;
+						sumY += pos->y;
+						count++;
+						center->z = pos->z;
+					} else {
+						Real dx = pos->x - center->x;
+						Real dy = pos->y - center->y;
+						Real d2 = dx*dx + dy*dy;
+						if (d2 > *maxDistSqr) {
+							*maxDistSqr = d2;
+						}
+					}
 				}
-				if (obj->isKindOf(KINDOF_CONSERVATIVE_BUILDING)) {
-					continue; // captured tech buildings, sneak attack buildings.
-				}
-				const Coord3D *pos = obj->getPosition();
-				sumX += pos->x;
-				sumY += pos->y;
-				count++;
-				center->z = pos->z;
 			}
 		}
+		if (pass == 0) {
+			if (count == 0) {
+				return false;
+			}
+			center->x = sumX / count;
+			center->y = sumY / count;
+			*maxDistSqr = 0.0f;
+		}
 	}
-	if (count == 0) {
-		return false;
-	}
-	center->x = sumX / count;
-	center->y = sumY / count;
 	return true;
 }
 
-// Looks at the army of this AI. If enough combat units are standing around idle, sends them all to
-// attack-move on the enemy base. This is what makes the bot actually use what it builds.
+// Looks at the army of this AI. Army units that are standing around the base (idle or guarding)
+// are counted. When there are enough of them, they are all sent to attack-move on the enemy base.
+// The wave size grows over time, so the waves get bigger and the bot hits harder later in the game.
 static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty difficulty )
 {
 	loadBotConfig();
@@ -222,16 +258,35 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 
 	Coord3D target;
 	target.zero();
-	if (!getEnemyBaseCenter(enemy, &target)) {
+	Real enemySpread = 0.0f;
+	if (!getBaseCenterAndSpread(enemy, &target, &enemySpread)) {
 		return;
 	}
+	Coord3D home;
+	home.zero();
+	Real homeSpread = 0.0f;
+	if (!getBaseCenterAndSpread(me, &home, &homeSpread)) {
+		return;
+	}
+	// Units closer than this to the base center count as "at home" (generous on purpose).
+	Real homeRadiusSqr = homeSpread * 2.0f + 40000.0f;
 
-	// Pass 0 counts the idle army units, pass 1 sends them (only if there are enough).
-	Int idleCount = 0;
+	// How many units make a wave right now.
+	Int waveSize = s_botAttackMinUnits;
+	if (s_botWaveGrowSeconds > 0) {
+		waveSize += (seconds - s_botAttackStartSeconds) / s_botWaveGrowSeconds;
+	}
+	if (waveSize > s_botMaxWaveUnits) {
+		waveSize = s_botMaxWaveUnits;
+	}
+
+	// Pass 0 counts the army units at home, pass 1 sends them (only if there are enough).
+	Int homeCount = 0;
+	Int sent = 0;
 	for (Int pass = 0; pass < 2; pass++)
 	{
-		if (pass == 1 && idleCount < s_botAttackMinUnits) {
-			return;
+		if (pass == 1 && homeCount < waveSize) {
+			break;
 		}
 		Player::PlayerTeamList::const_iterator it;
 		for (it = me->getPlayerTeams()->begin(); it != me->getPlayerTeams()->end(); ++it)
@@ -255,18 +310,29 @@ static void applyTrainingBotAttack( Player *me, Player *enemy, GameDifficulty di
 						continue;
 					}
 					AIUpdateInterface *ai = obj->getAIUpdateInterface();
-					if (ai == nullptr || !ai->isIdle()) {
+					if (ai == nullptr) {
 						continue;
 					}
+					const Coord3D *pos = obj->getPosition();
+					Real dx = pos->x - home.x;
+					Real dy = pos->y - home.y;
+					if (dx*dx + dy*dy > homeRadiusSqr) {
+						continue; // already out in the field.
+					}
 					if (pass == 0) {
-						idleCount++;
+						homeCount++;
 					} else {
 						ai->aiAttackMoveToPosition( &target, 0x7fffffff, CMD_FROM_AI );
+						sent++;
 					}
 				}
 			}
 		}
 	}
+
+	char buf[160];
+	sprintf(buf, "t=%ds  army at home=%d  wave size needed=%d  sent=%d", seconds, homeCount, waveSize, sent);
+	botLog(buf);
 }
 
 
